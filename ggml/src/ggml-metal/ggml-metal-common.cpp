@@ -203,7 +203,9 @@ void ggml_mem_ranges_reset(ggml_mem_ranges_t mrs) {
 }
 
 static bool ggml_mem_ranges_add(ggml_mem_ranges_t mrs, ggml_mem_range mr) {
-    mrs->ranges.push_back(mr);
+    if (mr.p0 != mr.p1) {
+        mrs->ranges.push_back(mr);
+    }
 
     return true;
 }
@@ -285,6 +287,10 @@ bool ggml_mem_ranges_add(ggml_mem_ranges_t mrs, const ggml_tensor * tensor) {
 }
 
 static bool ggml_mem_ranges_check(ggml_mem_ranges_t mrs, ggml_mem_range mr) {
+    if (mr.p0 == mr.p1) {
+        return true;
+    }
+
     for (size_t i = 0; i < mrs->ranges.size(); i++) {
         const auto & cmp = mrs->ranges[i];
 
@@ -298,7 +304,7 @@ static bool ggml_mem_ranges_check(ggml_mem_ranges_t mrs, ggml_mem_range mr) {
             continue;
         }
 
-        if (mr.p0 < cmp.p1 && mr.p1 >= cmp.p0) {
+        if (mr.p0 < cmp.p1 && cmp.p0 < mr.p1) {
             if (mrs->debug > 2) {
                 GGML_LOG_DEBUG("%s: the %s range buf=%lld, [%lld, %lld) overlaps with a previous %s range buf=%lld, [%lld, %lld)\n",
                         __func__,

@@ -9,6 +9,7 @@
 #include "ggml-metal-fusion.h"
 
 #include <cstdio>
+#include <memory>
 #include <vector>
 
 static constexpr int     n_tensors = 64;
@@ -273,12 +274,73 @@ static bool check_chained_pack_reader() {
     return report_reader("reader of a chained MUL_MAT+ADD sum", packed, after);
 }
 
+static int check_memory_ranges() {
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(graph_ctx(), ggml_free);
+    auto * buft = ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer(
+        ggml_backend_buft_alloc_buffer(buft, 32), ggml_backend_buffer_free);
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> other(
+        ggml_backend_buft_alloc_buffer(buft, 32), ggml_backend_buffer_free);
+
+    const auto make = [&](ggml_backend_buffer_t buf, size_t offset, int64_t size) {
+        auto * tensor = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I8, size);
+        auto * addr = (char *) ggml_backend_buffer_get_base(buf) + offset;
+        GGML_ASSERT(ggml_backend_tensor_alloc(buf, tensor, addr) == GGML_STATUS_SUCCESS);
+        return tensor;
+    };
+
+    auto * a = make(buffer.get(), 0, 4);
+    auto * b = make(buffer.get(), 4, 4);
+    auto * partial = make(buffer.get(), 2, 4);
+    auto * one_byte = make(buffer.get(), 3, 4);
+    auto * contained = make(buffer.get(), 1, 2);
+    auto * empty = make(buffer.get(), 2, 0);
+    auto * foreign = make(other.get(), 0, 4);
+    auto * writer = make(buffer.get(), 12, 4);
+    auto * reader = make(buffer.get(), 16, 4);
+
+    const std::unique_ptr<ggml_mem_ranges, decltype(&ggml_mem_ranges_free)> ranges(
+        ggml_mem_ranges_init(0), ggml_mem_ranges_free);
+    int failures = 0;
+    const auto expect = [&](const char * name, ggml_tensor * first, ggml_tensor * second, bool allowed) {
+        ggml_mem_ranges_reset(ranges.get());
+        ggml_mem_ranges_add(ranges.get(), first);
+        const bool ok = ggml_mem_ranges_check(ranges.get(), second) == allowed;
+        std::printf("%s: %s\n", name, ok ? "OK" : "FAIL");
+        failures += !ok;
+    };
+
+    expect("adjacent WAW (lower first)", a, b, true);
+    expect("adjacent WAW (upper first)", b, a, true);
+    expect("partially overlapping WAW", a, partial, false);
+    expect("identical WAW", a, a, false);
+    expect("contained WAW", a, contained, false);
+    expect("one-byte WAW", a, one_byte, false);
+    expect("empty first", empty, a, true);
+    expect("empty second", a, empty, true);
+    expect("same range in different buffers", a, foreign, true);
+
+    writer->src[0] = b;
+    reader->src[0] = b;
+    expect("adjacent RAW", a, reader, true);
+    expect("overlapping RAW", partial, reader, false);
+    expect("adjacent WAR", writer, a, true);
+    expect("overlapping WAR", writer, partial, false);
+    expect("overlapping RAR", writer, reader, true);
+
+    auto * view = ggml_view_1d(ctx.get(), partial, 1, 3);
+    GGML_ASSERT(ggml_backend_view_init(view) == GGML_STATUS_SUCCESS);
+    reader->src[0] = view;
+    expect("view covers its base tensor", a, reader, false);
+    return failures;
+}
+
 int main() {
     const std::vector<device_case> devices = {
         { "native simdgroup matrices",       true,  true },
         { "probed or no simdgroup matrices", false, true },
     };
-    const int failures = run_pack_cases(devices) + (check_chained_pack_reader() ? 0 : 1) + run_row_independent_pack_cases() +
+    const int failures = check_memory_ranges() + run_pack_cases(devices) + (check_chained_pack_reader() ? 0 : 1) + run_row_independent_pack_cases() +
         (check_encoder_skips_weight_residual() ? 0 : 1);
 
     return failures == 0 ? 0 : 1;
