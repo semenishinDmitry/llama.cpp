@@ -10131,6 +10131,38 @@ static void ggml_compute_forward_ssm_conv_f32(
     }
 }
 
+static void ggml_compute_forward_ssm_conv_segmented(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    GGML_ASSERT(ggml_ssm_conv_segmented_layout(dst));
+    const ggml_tensor * src = dst->src[0];
+    const int64_t channels = src->ne[0];
+    const int64_t tokens   = src->ne[1];
+    const int64_t rows     = channels * src->ne[2];
+    const float * x       = (const float *) src->data;
+    const float * w       = (const float *) dst->src[1]->data;
+    const float * history = (const float *) dst->src[2]->data;
+    float * y             = (float *) dst->data;
+    float * tail          = y + ggml_nelements(src);
+
+    for (int64_t row = params->ith; row < rows; row += params->nth) {
+        const int64_t c = row % channels;
+        const int64_t seq_offset = (row / channels) * tokens * channels + c;
+        for (int64_t t = 0; t < tokens; ++t) {
+            float z = 0.f;
+            for (int k = 0; k < 4; ++k) {
+                const int64_t i = t + k;
+                const float v = i < 3 ? history[3 * row + i] : x[seq_offset + (i - 3) * channels];
+                z += v * w[4 * c + k];
+            }
+            y[seq_offset + t * channels] = z / (1.f + expf(-z));
+        }
+        for (int k = 0; k < 3; ++k) {
+            tail[3 * row + k] = x[seq_offset + (tokens - 3 + k) * channels];
+        }
+    }
+}
+
 void ggml_compute_forward_ssm_conv(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
@@ -12249,6 +12281,7 @@ static const struct {
     ggml_internal_op_fun fun;
 } ggml_internal_ops[] = {
     { "ggml_internal_saxpy", ggml_compute_forward_internal_saxpy },
+    { GGML_INTERNAL_SSM_CONV_SEGMENTED, ggml_compute_forward_ssm_conv_segmented },
 };
 
 static ggml_internal_op_fun ggml_internal_op_find(const char * id) {

@@ -445,6 +445,9 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
             // Q is read as F32 (a BF16 Q is not supported yet)
             return op->src[0]->type == GGML_TYPE_F32 && (!ggml_flash_attn_ext_has_bias(op) || ggml_flash_attn_ext_bias_is_indexed(op));
         case GGML_OP_CUSTOM: {
+            if (ggml_is_internal_ssm_conv_segmented(op)) {
+                return ggml_ssm_conv_segmented_layout(op);
+            }
             const char * id = ggml_internal_op_id(op);
             return id == NULL || ggml_cpu_internal_op_supported(id);
         }

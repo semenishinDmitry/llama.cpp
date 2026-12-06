@@ -953,8 +953,9 @@ static rpc_tensor serialize_tensor(const ggml_tensor * tensor, const rpc_dispatc
         result.nb[i] = tensor->nb[i];
     }
     result.op = tensor->op;
+    // CUSTOM parameters contain process-local pointers.
     for (uint32_t i = 0; i < GGML_MAX_OP_PARAMS / sizeof(int32_t); i++) {
-        result.op_params[i] = tensor->op_params[i];
+        result.op_params[i] = tensor->op == GGML_OP_CUSTOM ? 0 : tensor->op_params[i];
     }
     result.flags = tensor->flags;
     for (uint32_t i = 0; i < GGML_MAX_SRC; i++) {
@@ -1353,6 +1354,12 @@ void rpc_dispatcher::graph_compute(uint32_t device, const ggml_cgraph * cgraph) 
 }
 
 static enum ggml_status ggml_backend_rpc_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
+    for (int i = 0; i < cgraph->n_nodes; i++) {
+        if (cgraph->nodes[i]->op == GGML_OP_CUSTOM) {
+            return GGML_STATUS_FAILED;
+        }
+    }
+
     ggml_backend_rpc_context * rpc_ctx = (ggml_backend_rpc_context *)backend->context;
     rpc_ctx->dispatcher->graph_compute(rpc_ctx->device, cgraph);
     return GGML_STATUS_SUCCESS;
@@ -1808,7 +1815,8 @@ bool rpc_server::supports_op(const std::vector<uint8_t> & input, std::vector<uin
             LOG_ERROR("[%s] node %u (id=%" PRIu64 ") is not in the tensor list\n", __func__, i, id);
             return false;
         }
-        response[i] = ggml_backend_dev_supports_op(dev, created[it->second]);
+        const ggml_tensor * node = created[it->second];
+        response[i] = node->op != GGML_OP_CUSTOM && ggml_backend_dev_supports_op(dev, node);
     }
     return true;
 }
@@ -2240,6 +2248,10 @@ bool rpc_server::graph_compute(const std::vector<uint8_t> & input) {
             return false;
         }
         ggml_tensor * node = created[it->second];
+        if (node->op == GGML_OP_CUSTOM) {
+            LOG_ERROR("[%s] graph node %u (%s) uses a process-local custom op\n", __func__, i, node->name);
+            return false;
+        }
         if (!rpc_check_node(node)) {
             LOG_ERROR("[%s] graph node %u (%s) or one of its sources is not allocated on this server\n", __func__, i, node->name);
             return false;
@@ -2931,6 +2943,10 @@ static void ggml_backend_rpc_device_supports_op_prefetch(ggml_backend_dev_t dev,
 
 // cached answer if the layout was seen, else ask the server about this op
 static bool ggml_backend_rpc_device_supports_op(ggml_backend_dev_t dev, const struct ggml_tensor * op) {
+    if (op->op == GGML_OP_CUSTOM) {
+        return false;
+    }
+
     ggml_backend_rpc_device_context * ctx = (ggml_backend_rpc_device_context *)dev->context;
     const uint64_t key = op_layout_key(op);
     {

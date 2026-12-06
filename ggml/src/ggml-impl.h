@@ -249,6 +249,42 @@ static inline const char * ggml_internal_op_id(const struct ggml_tensor * tensor
     return p.fun == NULL ? (const char *) p.userdata : NULL;
 }
 
+#define GGML_INTERNAL_SSM_CONV_SEGMENTED "ggml_internal_ssm_conv_segmented"
+
+static inline bool ggml_is_internal_ssm_conv_segmented(const struct ggml_tensor * node) {
+    const char * id = ggml_internal_op_id(node);
+    return id != NULL && strcmp(id, GGML_INTERNAL_SSM_CONV_SEGMENTED) == 0;
+}
+
+static inline bool ggml_ssm_conv_segmented_inputs(
+        const struct ggml_tensor * x,
+        const struct ggml_tensor * c,
+        const struct ggml_tensor * history) {
+    if (!x || !c || !history ||
+            x->type != GGML_TYPE_F32 || c->type != GGML_TYPE_F32 || history->type != GGML_TYPE_F32 ||
+            !ggml_is_3d(x) || !ggml_is_matrix(c) || !ggml_is_3d(history)) {
+        return false;
+    }
+    const int64_t channels = x->ne[0];
+    const int64_t tokens = x->ne[1];
+    const int64_t sequences = x->ne[2];
+    if (channels < 1 || channels > INT32_MAX - 63 || tokens < 3 || tokens > INT32_MAX - 1 ||
+            sequences < 1 || sequences > INT32_MAX ||
+            channels * sequences > (INT64_MAX / (int64_t) sizeof(float)) / (tokens + 3)) {
+        return false;
+    }
+    return c->ne[0] == 4 && c->ne[1] == channels &&
+        history->ne[0] == 3 && history->ne[1] == channels && history->ne[2] == sequences &&
+        ggml_is_contiguous(x) && ggml_is_contiguous(c) && ggml_is_contiguous(history);
+}
+
+static inline bool ggml_ssm_conv_segmented_layout(const struct ggml_tensor * dst) {
+    return dst->src[3] == NULL && dst->view_src == NULL &&
+        ggml_ssm_conv_segmented_inputs(dst->src[0], dst->src[1], dst->src[2]) &&
+        dst->type == GGML_TYPE_F32 && ggml_is_contiguous(dst) && ggml_is_vector(dst) &&
+        dst->ne[0] == ggml_nelements(dst->src[0]) + ggml_nelements(dst->src[2]);
+}
+
 // bitset
 
 typedef uint32_t ggml_bitset_t;

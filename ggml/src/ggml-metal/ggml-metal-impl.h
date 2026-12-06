@@ -982,6 +982,12 @@ typedef struct {
 } ggml_metal_kargs_ssm_conv;
 
 typedef struct {
+    uint32_t channels;
+    uint32_t tokens;
+    uint32_t sequences;
+} ggml_metal_kargs_ssm_conv_segmented;
+
+typedef struct {
     int64_t  d_state;
     int64_t  d_inner;
     int64_t  n_head;

@@ -184,6 +184,25 @@ static bool ggml_metal_op_concurrency_add(ggml_metal_op_t ctx, const ggml_tensor
     return ggml_mem_ranges_add(ctx->mem_ranges, node);
 }
 
+static int ggml_metal_op_ssm_conv_segmented(ggml_metal_op_t ctx, int idx) {
+    ggml_tensor * op = ctx->node(idx);
+    const ggml_tensor * x = op->src[0];
+    ggml_metal_kargs_ssm_conv_segmented args = {
+        (uint32_t) x->ne[0], (uint32_t) x->ne[1], (uint32_t) x->ne[2],
+    };
+    const char * name = "kernel_ssm_conv_segmented";
+    auto pipeline = ggml_metal_library_compile_pipeline(ctx->lib, name, name, nullptr);
+    ggml_metal_encoder_set_pipeline(ctx->enc, pipeline);
+    ggml_metal_encoder_set_bytes(ctx->enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(x), 1);
+    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(op->src[2]), 3);
+    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(op), 4);
+    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, (args.channels + 63) / 64,
+            (args.tokens + 1) / 2, args.sequences, 64, 2, 1);
+    return 1;
+}
+
 static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
     struct ggml_tensor * node = ctx->node(idx);
 
@@ -363,6 +382,10 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
         case GGML_OP_SOFT_MAX:
             {
                 n_fuse = ggml_metal_op_soft_max(ctx, idx);
+            } break;
+        case GGML_OP_CUSTOM:
+            {
+                n_fuse = ggml_metal_op_ssm_conv_segmented(ctx, idx);
             } break;
         case GGML_OP_SSM_CONV:
             {

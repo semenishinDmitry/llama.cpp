@@ -3,6 +3,52 @@
 constant bool FC_ssm_conv_silu [[function_constant(FC_SSM_CONV + 1)]];
 constant int  FC_ssm_conv_nc    [[function_constant(FC_SSM_CONV + 2)]];
 
+static inline float ssm_conv_segment_sample(
+        device const float * x,
+        device const float * history,
+        ulong channel,
+        ulong row,
+        ulong seq_offset,
+        ulong time,
+        uint channels) {
+    return time < 3 ? history[3 * row + time] : x[seq_offset + (time - 3) * channels + channel];
+}
+
+kernel void kernel_ssm_conv_segmented(
+        constant ggml_metal_kargs_ssm_conv_segmented & args,
+        device const float * x,
+        device const float4 * filter,
+        device const float * history,
+        device float * dst,
+        uint3 pos [[thread_position_in_grid]]) {
+    const ulong c = pos.x;
+    const ulong t = pos.y;
+    const ulong s = pos.z;
+    const ulong channels = args.channels;
+    const ulong tokens = args.tokens;
+    if (c >= channels || t >= tokens || s >= args.sequences) {
+        return;
+    }
+
+    const ulong row = s * channels + c;
+    const ulong seq_offset = s * tokens * channels;
+    const float4 window = float4(
+        ssm_conv_segment_sample(x, history, c, row, seq_offset, t,     args.channels),
+        ssm_conv_segment_sample(x, history, c, row, seq_offset, t + 1, args.channels),
+        ssm_conv_segment_sample(x, history, c, row, seq_offset, t + 2, args.channels),
+        ssm_conv_segment_sample(x, history, c, row, seq_offset, t + 3, args.channels));
+    const float z = dot(window, filter[c]);
+    dst[seq_offset + t * channels + c] = z / (1.f + exp(-z));
+
+    if (t == 0) {
+        const ulong src = seq_offset + (tokens - 3) * channels + c;
+        const ulong tail = channels * tokens * args.sequences + 3 * row;
+        dst[tail]     = x[src];
+        dst[tail + 1] = x[src + channels];
+        dst[tail + 2] = x[src + 2 * channels];
+    }
+}
+
 // ref: ggml.c:ggml_compute_forward_ssm_conv_f32
 kernel void kernel_ssm_conv_f32_f32(
         constant ggml_metal_kargs_ssm_conv & args,

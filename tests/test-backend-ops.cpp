@@ -5503,6 +5503,29 @@ struct test_ssm_conv : public test_case {
     }
 };
 
+struct test_ssm_conv_segmented : public test_case {
+    int64_t channels;
+    int64_t tokens;
+    int64_t sequences;
+
+    test_ssm_conv_segmented(int64_t channels, int64_t tokens, int64_t sequences)
+        : channels(channels), tokens(tokens), sequences(sequences) {}
+
+    std::string vars() override {
+        return VARS_TO_STR3(channels, tokens, sequences);
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * args[] = {
+            ggml_new_tensor_3d(ctx, GGML_TYPE_F32, channels, tokens, sequences),
+            ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4, channels),
+            ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 3, channels, sequences),
+        };
+        return ggml_custom_4d(ctx, GGML_TYPE_F32, channels * (tokens + 3) * sequences, 1, 1, 1, args, 3,
+                nullptr, GGML_N_TASKS_MAX, const_cast<char *>("ggml_internal_ssm_conv_segmented"));
+    }
+};
+
 // GGML_OP_SSM_CONV + GGML_OP_ADD (channel-wise bias, optional) + GGML_OP_UNARY(SILU) (fused operation)
 struct test_ssm_conv_bias_silu : public test_case {
     const ggml_type type;
@@ -13661,6 +13684,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             test_cases.emplace_back(new test_rms_norm_mul_rope({n, 8, 5, 1}, 1e-6f, false, true,  true, mode, true, true, GGML_TYPE_F16, false, true, GGML_TYPE_F32, 64));
         }
     }
+
+    test_cases.emplace_back(new test_ssm_conv_segmented(67, 3, 2));
+    test_cases.emplace_back(new test_ssm_conv_segmented(6147, 17, 3));
+    test_cases.emplace_back(new test_ssm_conv_segmented(6144, 128, 4));
+    test_cases.emplace_back(new test_ssm_conv_segmented(6144, 512, 1));
 
     for (int64_t d_conv : {2, 3, 4, 7, 9}) {
         for (int64_t d_inner: {1024, 1536, 2048}) {

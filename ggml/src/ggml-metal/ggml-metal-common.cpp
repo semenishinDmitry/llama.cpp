@@ -460,8 +460,10 @@ static std::vector<int> ggml_metal_graph_optimize_reorder(const std::vector<node
 
     // perform reorders only across these types of ops
     // can be expanded when needed
-    const auto & h_safe = [](ggml_op op) {
-        switch (op) {
+    const auto & h_safe = [](const ggml_tensor * node) {
+        switch (node->op) {
+            case GGML_OP_CUSTOM:
+                return ggml_is_internal_ssm_conv_segmented(node);
             case GGML_OP_MUL_MAT:
             case GGML_OP_MUL_MAT_ID:
             case GGML_OP_ROPE:
@@ -490,7 +492,7 @@ static std::vector<int> ggml_metal_graph_optimize_reorder(const std::vector<node
             case GGML_OP_REPEAT:
                 return true;
             default:
-                return ggml_op_is_empty(op);
+                return ggml_op_is_empty(node->op);
         }
     };
 
@@ -537,7 +539,7 @@ static std::vector<int> ggml_metal_graph_optimize_reorder(const std::vector<node
                 const auto & node1 = nodes[i1];
 
                 // disallow reordering of certain ops
-                if (!h_safe(node1.op())) {
+                if (!h_safe(node1.node)) {
                     break;
                 }
 

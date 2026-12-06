@@ -2023,6 +2023,9 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
                 (op->src[4] == NULL || op->src[4]->type == GGML_TYPE_I32);
         case GGML_OP_SSM_SCAN:
             return has_simdgroup_reduction;
+        case GGML_OP_CUSTOM:
+            return has_simdgroup_reduction && ggml_is_internal_ssm_conv_segmented(op) && ggml_ssm_conv_segmented_layout(op) &&
+                op->src[1]->view_offs % 16 == 0 && (uintptr_t) op->src[1]->data % 16 == 0;
         case GGML_OP_SSM_CONV:
             return has_simdgroup_reduction;
         case GGML_OP_RWKV_WKV6:

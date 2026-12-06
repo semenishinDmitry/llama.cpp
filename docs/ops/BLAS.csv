@@ -18827,3 +18827,7 @@
 "BLAS","CROSS_ENTROPY_LOSS_BACK","type=f32,ne=[30000,1,1,1]","support","0","no","BLAS"
 "BLAS","OPT_STEP_ADAMW","type=f32,ne=[10,5,4,3]","support","0","no","BLAS"
 "BLAS","OPT_STEP_SGD","type=f32,ne=[10,5,4,3]","support","0","no","BLAS"
+"BLAS","ggml_internal_ssm_conv_segmented","channels=67,tokens=3,sequences=2","support","0","no","BLAS"
+"BLAS","ggml_internal_ssm_conv_segmented","channels=6147,tokens=17,sequences=3","support","0","no","BLAS"
+"BLAS","ggml_internal_ssm_conv_segmented","channels=6144,tokens=128,sequences=4","support","0","no","BLAS"
+"BLAS","ggml_internal_ssm_conv_segmented","channels=6144,tokens=512,sequences=1","support","0","no","BLAS"

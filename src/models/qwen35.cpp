@@ -1,5 +1,8 @@
 #include "models.h"
 #include "llama-memory-recurrent.h"
+#include "ggml-backend.h"
+
+#include <cstring>
 
 void llama_model_qwen35::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,       hparams.f_norm_rms_eps);
@@ -427,16 +430,44 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
     const int64_t conv_kernel_size = conv_kernel->ne[0];
     const int64_t conv_channels    = d_inner + 2 * hparams.ssm_n_group * hparams.ssm_d_state;
 
-    ggml_tensor * conv_input = build_conv_state(inp, conv_states_all, qkv_mixed, conv_kernel_size, conv_channels, il);
+    const int64_t min_tokens = n_seqs == 1 ? 16 : 64;
+    auto dev = model.dev_layer(il);
+    auto reg = ggml_backend_dev_backend_reg(dev);
+    const bool use_segments = reg && std::strcmp(ggml_backend_reg_name(reg), "MTL") == 0 &&
+        !cparams.rs_replay && cparams.n_rs_seq == 0 && n_seq_tokens >= min_tokens && conv_kernel_size == 4 &&
+        qkv_mixed->type == GGML_TYPE_F32 && ggml_is_contiguous(qkv_mixed) &&
+        conv_kernel->type == GGML_TYPE_F32 && ggml_is_contiguous(conv_kernel);
+
+    ggml_tensor * conv_input = nullptr;
+    ggml_tensor * conv_output_silu = nullptr;
+    if (use_segments) {
+        ggml_tensor * history = build_rs(inp, conv_states_all, hparams.n_embd_r(), n_seqs);
+        history = ggml_reshape_3d(ctx0, history, 3, conv_channels, n_seqs);
+        ggml_tensor * sources[] = { qkv_mixed, conv_kernel, history };
+        ggml_tensor * result = ggml_custom_4d(ctx0, GGML_TYPE_F32,
+                ggml_nelements(qkv_mixed) + ggml_nelements(history), 1, 1, 1, sources, 3,
+                nullptr, GGML_N_TASKS_MAX, const_cast<char *>("ggml_internal_ssm_conv_segmented"));
+        cb(result, "conv_segmented", il);
+
+        const size_t row = ggml_row_size(result->type, conv_channels);
+        ggml_tensor * tail = ggml_view_3d(ctx0, result, 3, conv_channels, n_seqs,
+                3 * sizeof(float), 3 * row, ggml_nbytes(qkv_mixed));
+        build_conv_state_store(inp, conv_states_all, tail, 3, 0);
+        conv_output_silu = ggml_view_3d(ctx0, result, conv_channels, n_seq_tokens, n_seqs,
+                row, row * n_seq_tokens, 0);
+    } else {
+        conv_input = build_conv_state(inp, conv_states_all, qkv_mixed, conv_kernel_size, conv_channels, il);
+    }
 
     ggml_tensor * state = build_rs(inp, ssm_states_all, hparams.n_embd_s(), n_seqs);
     state = ggml_reshape_4d(ctx0, state, head_v_dim, head_v_dim, num_v_heads, n_seqs);
     cb(state, "state_predelta", il);
 
-    ggml_tensor * conv_output_proper = ggml_ssm_conv(ctx0, conv_input, conv_kernel);
-    cb(conv_output_proper, "conv_output_raw", il);
-
-    ggml_tensor * conv_output_silu = ggml_silu(ctx0, conv_output_proper);
+    if (!conv_output_silu) {
+        ggml_tensor * conv_output_proper = ggml_ssm_conv(ctx0, conv_input, conv_kernel);
+        cb(conv_output_proper, "conv_output_raw", il);
+        conv_output_silu = ggml_silu(ctx0, conv_output_proper);
+    }
     cb(conv_output_silu, "conv_output_silu", il);
 
     ggml_tensor * conv_qkv_mix = conv_output_silu;
